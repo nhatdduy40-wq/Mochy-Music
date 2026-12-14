@@ -174,7 +174,9 @@ class SourceModules @Inject constructor(
             if (id == YouTubeId) break
         }
         // every module ahead of youtube is asked at once, so a slow one up front no longer holds up the rest; answers are still taken in order
-        val startedAt = System.currentTimeMillis()
+        // YouTube can play the selected upload directly if the preferred modules are slow.
+        val timeoutMs = if (slot == Slot.Stream && YouTubeId in asked) PlaybackFallbackTimeoutMs else ModuleTimeoutMs
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         val answers = if (track == null) emptyMap() else asked.mapNotNull { id ->
             val module = module(id) ?: return@mapNotNull null
             id to resolveScope.async {
@@ -189,9 +191,9 @@ class SourceModules @Inject constructor(
                 val module = module(id) ?: continue
                 val answer = answers[id] ?: continue
                 // timed on the waiting side, so a module stuck in a call that ignores cancelling can't hold the song either
-                val left = ModuleTimeoutMs - (System.currentTimeMillis() - startedAt)
+                val left = timeoutMs - (android.os.SystemClock.elapsedRealtime() - startedAt)
                 val result = withTimeoutOrNull(left.coerceAtLeast(1L)) { answer.await() }
-                if (result == null && answer.isActive) android.util.Log.i(Tag, "$id took longer than ${ModuleTimeoutMs / 1000} s for ${track?.title}, moving on")
+                if (result == null && answer.isActive) android.util.Log.i(Tag, "$id took longer than ${timeoutMs / 1000} s for ${track?.title}, moving on")
                 // what the slot's smart sort learns from: who had the song and who didn't
                 ProviderStats.record(slot, id, result is ResolveResult.Found)
                 when (result) {
@@ -278,6 +280,7 @@ class SourceModules @Inject constructor(
     companion object {
         private const val Tag = "SourceModules"
         // how long a module may take to find a song before the next provider in the order plays it
+        private const val PlaybackFallbackTimeoutMs = 4_000L
         private const val ModuleTimeoutMs = 12_000L
         // the choice every module names its stream quality with, and the option data saver steps down to
         const val QualityChoice = "quality"

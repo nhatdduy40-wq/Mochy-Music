@@ -4666,60 +4666,52 @@ class MusicService :
         }
     }
 
-    // swaps a music video for its studio upload when the setting is on, even when the stream pack ignores preferStudio
+    // Prefer a studio upload when enabled, but don't let an optional lookup stall playback.
     private suspend fun resolveAudioStreamWithStudio(mediaId: String): Result<com.mochyy.mochymusic.module.catalog.BackendAudioStream> {
         val metered = connectivityManager.isActiveNetworkMetered
-        if (studioForVideos) {
-            val meta = currentMediaMetadata.value?.takeIf { it.id == mediaId }
-            val dbSong = if (meta?.isVideoSong == true) null else database.song(mediaId).first()
-            val isVideo = meta?.isVideoSong == true || dbSong?.song?.isVideo == true
-            if (isVideo) {
-                val title = meta?.title ?: dbSong?.song?.title
-                val artist = (meta?.artists?.firstOrNull()?.name ?: dbSong?.artists?.firstOrNull()?.name)?.removeSuffix(" - Topic")
-                val studioId = if (!title.isNullOrBlank() && !artist.isNullOrBlank()) {
-                    studioIds[mediaId]?.takeIf { it.isNotEmpty() } ?: run {
-                        com.mochyy.mochymusic.utils.SongVersions.songVersionId(title, artist)
-                            ?.takeIf { it != mediaId }
-                            .also { studioIds[mediaId] = it.orEmpty() }
-                    }
-                } else {
-                    null
-                }
-                if (studioId != null) {
-                    val studio = CatalogBackend.resolveAudioStream(
-                        videoId = studioId,
-                        quality = streamQuality.name,
-                        networkMetered = metered,
-                    ).getOrNull()
-                    if (studio != null) {
-                        Timber.tag("MusicService").i("$mediaId is a music video, playing studio upload $studioId")
-                        return Result.success(studio.copy(fromStudio = true, fromMusicVideo = false, tracking = null))
-                    }
-                }
+        val quality = streamQuality.name
+        val preferStudio = studioForVideos
+        var triedStudio = false
+
+        suspend fun tryStudio(title: String?, author: String?): com.mochyy.mochymusic.module.catalog.BackendAudioStream? {
+            val artist = author?.removeSuffix(" - Topic")
+            if (title.isNullOrBlank() || artist.isNullOrBlank()) return null
+            triedStudio = true
+            return withTimeoutOrNull(StudioLookupTimeoutMs) {
+                val studioId = studioIds[mediaId]
+                    ?: com.mochyy.mochymusic.utils.SongVersions.songVersionId(title, artist)?.takeIf { it != mediaId }
+                    ?: return@withTimeoutOrNull null
+                val studio = CatalogBackend.resolveAudioStream(
+                    videoId = studioId,
+                    quality = quality,
+                    networkMetered = metered,
+                ).getOrNull() ?: return@withTimeoutOrNull null
+                studioIds[mediaId] = studioId
+                Timber.tag("MusicService").i("$mediaId is a music video, playing studio upload $studioId")
+                studio.copy(fromStudio = true, fromMusicVideo = false, tracking = null)
             }
         }
-        val first = CatalogBackend.resolveAudioStream(
+
+        if (preferStudio) {
+            val meta = currentMediaMetadata.value?.takeIf { it.id == mediaId }
+            val dbSong = if (meta?.isVideoSong == true) null else database.song(mediaId).first()
+            if (meta?.isVideoSong == true || dbSong?.song?.isVideo == true) {
+                tryStudio(
+                    title = meta?.title ?: dbSong?.song?.title,
+                    author = meta?.artists?.firstOrNull()?.name ?: dbSong?.artists?.firstOrNull()?.name,
+                )?.let { return Result.success(it) }
+            }
+        }
+
+        val original = CatalogBackend.resolveAudioStream(
             videoId = mediaId,
-            quality = streamQuality.name,
+            quality = quality,
             networkMetered = metered,
-            preferStudio = studioForVideos,
+            preferStudio = preferStudio && !triedStudio,
         )
-        val data = first.getOrNull() ?: return first
-        if (!studioForVideos || data.fromStudio || !data.fromMusicVideo) return first
-        val title = data.title?.takeIf { it.isNotBlank() } ?: return first
-        val artist = data.author?.removeSuffix(" - Topic")?.takeIf { it.isNotBlank() } ?: return first
-        val studioId = studioIds[mediaId]?.takeIf { it.isNotEmpty() } ?: run {
-            com.mochyy.mochymusic.utils.SongVersions.songVersionId(title, artist)
-                ?.takeIf { it != mediaId }
-                .also { studioIds[mediaId] = it.orEmpty() }
-        } ?: return first
-        val studio = CatalogBackend.resolveAudioStream(
-            videoId = studioId,
-            quality = streamQuality.name,
-            networkMetered = metered,
-        ).getOrNull() ?: return first
-        Timber.tag("MusicService").i("$mediaId is a music video, playing studio upload $studioId")
-        return Result.success(studio.copy(fromStudio = true, fromMusicVideo = false, tracking = null))
+        val stream = original.getOrNull() ?: return original
+        if (!preferStudio || triedStudio || stream.fromStudio || !stream.fromMusicVideo) return original
+        return tryStudio(stream.title, stream.author)?.let { Result.success(it) } ?: original
     }
 
     private fun announceMusicVideoAudio(mediaId: String) {
@@ -6573,6 +6565,7 @@ class MusicService :
         const val BlendRestartAfterMs = 3_000L
         const val CrossfadeFrameMs = 16L
         // how long a crossfade waits for the new song to be heard before it lets go and the new song plays on its own
+        private const val StudioLookupTimeoutMs = 1_500L
         const val CrossfadeStartWaitMs = 12_000L
         // about the first 20 to 30 seconds of a song, enough for a skip to start straight from the cache
         const val PrefetchBytes = 512L * 1024L
