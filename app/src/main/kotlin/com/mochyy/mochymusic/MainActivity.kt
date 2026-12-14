@@ -219,6 +219,7 @@ import com.mochyy.mochymusic.LocalDatabase
 import com.mochyy.mochymusic.LocalDownloadUtil
 import com.mochyy.mochymusic.utils.SyncUtils
 import com.mochyy.mochymusic.utils.dataStore
+import com.mochyy.mochymusic.link.isLowRamDevice
 import com.mochyy.mochymusic.utils.get
 import com.mochyy.mochymusic.utils.rememberEnumPreference
 import com.mochyy.mochymusic.utils.rememberPreference
@@ -596,17 +597,15 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // the launch intro waits for this so the whole app doesn't recompose for a new colour scheme halfway through it
-        var themeSettled by remember { mutableStateOf(false) }
-
         LaunchedEffect(playerConnection, enableDynamicTheme, selectedThemeColor) {
             val playerConnection = playerConnection
             if (!enableDynamicTheme || playerConnection == null) {
                 themeColor = selectedThemeColor
-                if (!enableDynamicTheme) themeSettled = true
                 return@LaunchedEffect
             }
 
+            // A restored track may need a network fetch. Let Home open with its saved colour first.
+            LaunchGate.awaitIntro()
             // pause dynamic theme extraction while the activity is stopped so background track changes don't decode covers or recompose hidden ui
             lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
                 playerConnection.service.currentMediaMetadata.collectLatest { song ->
@@ -633,7 +632,6 @@ class MainActivity : ComponentActivity() {
                     } else {
                         themeColor = selectedThemeColor
                     }
-                    themeSettled = true
                 }
             }
         }
@@ -687,12 +685,18 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val setupCompleted by rememberPreference(com.mochyy.mochymusic.constants.SetupCompletedKey, false)
+                // seeded once per process since a restored backup can say setup is done on an install that never showed the wizard, kept as state so finishing the wizard dismisses it right away
+                var onboardedHere by remember { mutableStateOf(hasOnboardedOnThisInstall(context)) }
+
                 // a look theme holds the splash's black until it has loaded and plays its own startup if it has one, so mochy's intro steps aside
                 val lookStartup = remember { introRequested && com.mochyy.mochymusic.ui.launch.LookStartup.armed(this@MainActivity) }
 
                 // the intro flies the splash mark into Home's logo, so it plays only when Home is first
                 val launchIntro = remember {
-                    val plays = introRequested && !lookStartup && (tabOpenedFromShortcut ?: defaultOpenTab) == NavigationTab.HOME
+                    val plays = introRequested && !lookStartup && setupCompleted && onboardedHere &&
+                        (tabOpenedFromShortcut ?: defaultOpenTab) == NavigationTab.HOME &&
+                        !context.isLowRamDevice() && com.mochyy.mochymusic.ui.utils.AppMotion.durationScale.scaleFactor > 0f
                     introPlays = plays
                     if (introRequested && !plays) LaunchGate.skip()
                     // an anime icon's splash shows the icon itself, so the intro bounces out of it; every other launch starts from the bare mark
@@ -950,11 +954,8 @@ class MainActivity : ComponentActivity() {
                 )
                 val swipeToSong by rememberPreference(SwipeToSongKey, false)
 
-                val setupCompleted by rememberPreference(com.mochyy.mochymusic.constants.SetupCompletedKey, false)
                 val modulePackPrompted by rememberPreference(com.mochyy.mochymusic.constants.ModulePackPromptedKey, false)
                 var forceShowSetup by remember { mutableStateOf(false) }
-                // seeded once per process since a restored backup can say setup is done on an install that never showed the wizard, kept as state so finishing the wizard dismisses it right away
-                var onboardedHere by remember { mutableStateOf(hasOnboardedOnThisInstall(context)) }
                 // with more than one profile, who's listening is asked before the intro plays
                 var choosingProfile by remember { mutableStateOf(com.mochyy.mochymusic.ui.screens.profiles.ProfileGate.needed(context)) }
                 val profileSheet = remember { com.mochyy.mochymusic.ui.screens.profiles.ProfileSheetController() }
@@ -1528,7 +1529,7 @@ class MainActivity : ComponentActivity() {
 
                     LaunchIntroOverlay(
                         state = launchIntro,
-                        essentialsReady = playerConnection != null && themeSettled && !choosingProfile,
+                        essentialsReady = playerConnection != null && !choosingProfile,
                         hold = choosingProfile,
                     )
 

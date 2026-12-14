@@ -99,6 +99,7 @@ class App : Application(), SingletonImageLoader.Factory {
         com.mochyy.mochymusic.utils.AiMusicFilter.init(this)
 
         applicationScope.launch(Dispatchers.IO) {
+            com.mochyy.mochymusic.ui.launch.LaunchGate.awaitIntro()
             try {
                 musicDatabase.query { purgeTimestampArtists() }
             } catch (e: Exception) {

@@ -66,7 +66,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
-// a cold start in order, the system splash shows the filled mark and the overlay draws the same thing in the same spot, the mark holds still while the player service, theme and home come up, then flies into home's logo, and only then does the heavy work get the main thread
+// a cold start in order, the system splash shows the filled mark and the overlay draws the same thing in the same spot, the mark holds still while the player service and home come up, then flies into home's logo, and only then does the heavy work get the main thread
 
 /** process-wide: heavy startup work waits here until the launch intro has landed */
 object LaunchGate {
@@ -255,6 +255,8 @@ fun LaunchIntroOverlay(state: LaunchIntroState, essentialsReady: Boolean, hold: 
     if (state.done) return
     val ready by rememberUpdatedState(essentialsReady)
     val currentHold by rememberUpdatedState(hold)
+    val blurMark = com.mochyy.mochymusic.ui.component.LocalBlurQuality.current ==
+        com.mochyy.mochymusic.constants.BlurQuality.HIGH
     val art = remember { LaunchMarkArt() }
     val frame = remember { MarkFrame() }
     val context = LocalContext.current
@@ -271,7 +273,7 @@ fun LaunchIntroOverlay(state: LaunchIntroState, essentialsReady: Boolean, hold: 
         // the system splash still covers us until the first frame is up, and flying unnder it would spend the start of the flight where nobody can see it
         LaunchGate.awaitSplashGone(SplashTimeoutMillis)
         Timber.tag("LaunchIntro").d(
-            "take-off after %dms, essentials %s (player+theme=%b home=%b logo=%b)",
+            "take-off after %dms, essentials %s (player=%b home=%b logo=%b)",
             SystemClock.uptimeMillis() - shownAt, if (inTime) "ready" else "timed out",
             ready, state.homeComposed, state.markBounds != null,
         )
@@ -368,7 +370,7 @@ fun LaunchIntroOverlay(state: LaunchIntroState, essentialsReady: Boolean, hold: 
                     scaleY = ratio
                     val p = state.prelude.value
                     val blur = if (p < 1f) preludeLook(p).blur else BlurPeak * bell((state.flight.value - 0.04f) / 0.76f)
-                    renderEffect = BlurEffectCache.element(blur * baseUnit)
+                    renderEffect = if (blurMark) BlurEffectCache.element(blur * baseUnit) else null
                 }
                 .drawBehind {
                     val t = state.flight.value

@@ -18,7 +18,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -28,16 +27,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.mochyy.mochymusic.ui.theme.RoundedCornerShape
-import com.mochyy.mochymusic.ui.launch.LaunchGate
 import com.mochyy.mochymusic.ui.utils.MochyMotion
 import com.mochyy.mochymusic.ui.utils.stableSystemBars
 import kotlinx.coroutines.launch
 import com.mochyy.mochymusic.ui.component.backdropClick
 
 private val SetupBackdropShapes = Array(33) { RoundedCornerShape(it.dp) }
-
-// a beat with the bones settled before the sheet slides over them
-private const val SheetAfterIntroMillis = 120L
 
 @Composable
 fun SetupWizardContainer(
@@ -49,25 +44,15 @@ fun SetupWizardContainer(
     content: @Composable () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
-    val overlayProgress = remember { Animatable(0f) }
+    // Start directly on setup for a fresh install. Animate subsequent opens and dismissals.
+    val overlayProgress = remember { Animatable(if (isVisible) 1f else 0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    var isFirstLaunch by remember { mutableStateOf(true) }
     // the shown bar's height: this wraps the whole app, and the live one recomposed all of it each time the player hid the bars
     val topInset = WindowInsets.stableSystemBars.asPaddingValues().calculateTopPadding()
 
     LaunchedEffect(isVisible) {
-        if (isVisible) {
-            if (isFirstLaunch) {
-                // first launch: the splash mark flies into home and its bones rise before onboarding comes up
-                LaunchGate.awaitIntro()
-                kotlinx.coroutines.delay(SheetAfterIntroMillis)
-                isFirstLaunch = false
-            }
-            overlayProgress.animateTo(1f, MochyMotion.Sheet)
-        } else {
-            isFirstLaunch = false
-            overlayProgress.animateTo(0f, MochyMotion.Sheet)
-        }
+        val target = if (isVisible) 1f else 0f
+        if (overlayProgress.value != target) overlayProgress.animateTo(target, MochyMotion.Sheet)
     }
 
     val showOverlay by remember { derivedStateOf { overlayProgress.value > 0f } }
