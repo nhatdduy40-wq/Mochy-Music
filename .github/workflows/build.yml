@@ -1,7 +1,12 @@
-name: CI & Debug Build
+name: CI & APK Build
 
 on:
   workflow_dispatch:
+    inputs:
+      optimized:
+        description: Build optimized ARM64 and Universal APKs
+        type: boolean
+        default: true
   push:
     branches: [ '**' ]
     paths-ignore:
@@ -13,8 +18,10 @@ on:
     branches: [ '**' ]
 
 jobs:
-  build_debug:
-    name: Build Universal FOSS Debug
+  build:
+    name: Build FOSS APKs
+    env:
+      OPTIMIZED: ${{ inputs.optimized || (github.event_name == 'push' && github.ref == 'refs/heads/fix/playback-source-delay') }}
     runs-on: ubuntu-latest
     if: github.actor != 'dependabot[bot]'
     steps:
@@ -47,7 +54,7 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Build Debug APK
+      - name: Build APKs
         env:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
@@ -59,9 +66,48 @@ jobs:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
           ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
         run: |
-          ./gradlew assembleUniversalFossDebug --no-configuration-cache --console=plain --warning-mode summary
+          tasks=(:app:assembleUniversalFossDebug)
+          if [[ "$OPTIMIZED" == "true" ]]; then
+            tasks=(:app:assembleArm64FossRelease :app:assembleUniversalFossRelease)
+          fi
+          ./gradlew "${tasks[@]}" --no-configuration-cache --console=plain --warning-mode summary
+
+      - name: Verify release APKs and report sizes
+        if: env.OPTIMIZED == 'true'
+        shell: bash
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for abi in arm64 universal; do
+            apk="app/build/outputs/apk/${abi}Foss/release/app-$abi-foss-release.apk"
+            "$tools/apksigner" verify "$apk"
+            "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+            if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then
+              exit 1
+            fi
+            echo "### $abi — $(du -h "$apk" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+            grep '^native-code:' "$RUNNER_TEMP/badging.txt" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload ARM64 Release
+        if: env.OPTIMIZED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-arm64-foss-release
+          path: app/build/outputs/apk/arm64Foss/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Universal Release
+        if: env.OPTIMIZED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-universal-foss-release
+          path: app/build/outputs/apk/universalFoss/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload Debug APK
+        if: env.OPTIMIZED != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: app-universal-foss-debug
